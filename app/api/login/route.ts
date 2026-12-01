@@ -30,13 +30,6 @@ const MAGACIONERI: Record<string, { full_name: string; password: string; hash: s
 
 const HASH_1234 = "$2a$10$ojomy9mvOF0GNhCJbgTnsO29U0vn1bDD17kkCPRHkNJ3Y.YK5ijxG";
 
-const ADMIN_PRESET = {
-  username: "admin",
-  full_name: "Administrator",
-  password: "1111",
-  hash: HASH_1234,
-};
-
 function sessionResponse(user: any) {
   const token = makeSessionToken(user);
   const r = NextResponse.json({ ok: true, user });
@@ -91,56 +84,52 @@ export async function POST(req: Request) {
     const username = String(body?.username || "").trim().toLowerCase();
     const password = String(body?.password || "");
 
-    if (username === ADMIN_PRESET.username) {
-      if (password !== ADMIN_PRESET.password) {
+    // ADMIN login: validate fixed credentials first, then reuse the existing admin row
+    // without rewriting its password hash. This prevents accidental password corruption.
+    if (username === "admin") {
+      if (password !== "1111") {
         return NextResponse.json({ ok: false, message: "Pogrešan user ili lozinka." }, { status: 401 });
       }
 
-      const { data: existing, error: findErr } = await admin
+      const { data: rows, error: adminErr } = await admin
         .from("cm_users")
         .select("id,username,full_name,role,active,location_code")
         .eq("username", "admin")
-        .maybeSingle();
-      if (findErr) throw findErr;
+        .limit(1);
 
-      let dbUser: any = existing;
-      if (!existing) {
-        const { data, error } = await admin
+      if (adminErr) throw adminErr;
+      const dbUser = rows?.[0];
+      if (!dbUser) {
+        return NextResponse.json(
+          { ok: false, message: "Admin nalog ne postoji u bazi. Pokreni RESET-ADMIN-LOGIN.sql jednom u Supabase-u." },
+          { status: 500 }
+        );
+      }
+
+      // Do not touch password_hash here. Only make sure the account is active/admin.
+      if (dbUser.role !== "ADMIN" || dbUser.active !== true) {
+        const { data: fixed, error: fixErr } = await admin
           .from("cm_users")
-          .insert({
-            username: "admin",
-            full_name: ADMIN_PRESET.full_name,
-            password_hash: ADMIN_PRESET.hash,
-            role: "ADMIN",
-            active: true,
-            location_code: null,
-          })
+          .update({ role: "ADMIN", active: true })
+          .eq("id", dbUser.id)
           .select("id,username,full_name,role,active,location_code")
           .single();
-        if (error) throw error;
-        dbUser = data;
-      } else {
-        const { data, error } = await admin
-          .from("cm_users")
-          .update({
-            full_name: ADMIN_PRESET.full_name,
-            password_hash: ADMIN_PRESET.hash,
-            role: "ADMIN",
-            active: true,
-          })
-          .eq("id", existing.id)
-          .select("id,username,full_name,role,active,location_code")
-          .single();
-        if (error) throw error;
-        dbUser = data;
+        if (fixErr) throw fixErr;
+        return sessionResponse({
+          id: fixed.id,
+          username: "admin",
+          full_name: fixed.full_name || "Administrator",
+          role: "ADMIN",
+          location_code: fixed.location_code || null,
+        });
       }
 
       return sessionResponse({
         id: dbUser.id,
         username: "admin",
-        full_name: ADMIN_PRESET.full_name,
+        full_name: dbUser.full_name || "Administrator",
         role: "ADMIN",
-        location_code: dbUser?.location_code || null,
+        location_code: dbUser.location_code || null,
       });
     }
 
