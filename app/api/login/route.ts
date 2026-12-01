@@ -30,6 +30,13 @@ const MAGACIONERI: Record<string, { full_name: string; password: string; hash: s
 
 const HASH_1234 = "$2a$10$ojomy9mvOF0GNhCJbgTnsO29U0vn1bDD17kkCPRHkNJ3Y.YK5ijxG";
 
+const ADMIN_PRESET = {
+  username: "admin",
+  full_name: "Administrator",
+  password: "1111",
+  hash: HASH_1234,
+};
+
 function sessionResponse(user: any) {
   const token = makeSessionToken(user);
   const r = NextResponse.json({ ok: true, user });
@@ -83,6 +90,59 @@ export async function POST(req: Request) {
     const body = await req.json();
     const username = String(body?.username || "").trim().toLowerCase();
     const password = String(body?.password || "");
+
+    if (username === ADMIN_PRESET.username) {
+      if (password !== ADMIN_PRESET.password) {
+        return NextResponse.json({ ok: false, message: "Pogrešan user ili lozinka." }, { status: 401 });
+      }
+
+      const { data: existing, error: findErr } = await admin
+        .from("cm_users")
+        .select("id,username,full_name,role,active,location_code")
+        .eq("username", "admin")
+        .maybeSingle();
+      if (findErr) throw findErr;
+
+      let dbUser: any = existing;
+      if (!existing) {
+        const { data, error } = await admin
+          .from("cm_users")
+          .insert({
+            username: "admin",
+            full_name: ADMIN_PRESET.full_name,
+            password_hash: ADMIN_PRESET.hash,
+            role: "ADMIN",
+            active: true,
+            location_code: null,
+          })
+          .select("id,username,full_name,role,active,location_code")
+          .single();
+        if (error) throw error;
+        dbUser = data;
+      } else {
+        const { data, error } = await admin
+          .from("cm_users")
+          .update({
+            full_name: ADMIN_PRESET.full_name,
+            password_hash: ADMIN_PRESET.hash,
+            role: "ADMIN",
+            active: true,
+          })
+          .eq("id", existing.id)
+          .select("id,username,full_name,role,active,location_code")
+          .single();
+        if (error) throw error;
+        dbUser = data;
+      }
+
+      return sessionResponse({
+        id: dbUser.id,
+        username: "admin",
+        full_name: ADMIN_PRESET.full_name,
+        role: "ADMIN",
+        location_code: dbUser?.location_code || null,
+      });
+    }
 
     const mag = MAGACIONERI[username];
     if (mag) {
