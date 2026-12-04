@@ -44,5 +44,26 @@ export async function requireSession(role?: Session["role"]) {
   const s = await getSession();
   if (!s) throw new Error("UNAUTHORIZED");
   if (role && s.role !== role) throw new Error("FORBIDDEN");
+
+  // Emergency admin login uses a synthetic ID in existing signed cookies.
+  // Resolve it to the real database user before any API operation uses the ID.
+  // Do not change login credentials or rewrite existing sessions.
+  if (s.id === "admin-fixed") {
+    if (s.username !== "admin" || s.role !== "ADMIN") throw new Error("FORBIDDEN");
+    const { data: user, error } = await admin
+      .from("cm_users")
+      .select("id,username,full_name,role,active,location_code")
+      .eq("username", "admin")
+      .eq("role", "ADMIN")
+      .eq("active", true)
+      .maybeSingle();
+    if (error || !user?.id) {
+      throw new Error("Administrator nije pronađen u bazi ili nije aktivan.");
+    }
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(user.id)) {
+      throw new Error("Neispravan ID administratora u bazi.");
+    }
+    return { ...s, id: user.id };
+  }
   return s;
 }
