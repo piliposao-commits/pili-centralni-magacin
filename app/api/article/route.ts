@@ -20,10 +20,18 @@ export async function PATCH(req: Request) {
     const packaging = hasPackaging ? (packagingRaw > 0 ? Math.floor(packagingRaw) : null) : undefined;
     const hasBarcode = Object.prototype.hasOwnProperty.call(b || {}, "barkod");
     const barkod = hasBarcode ? cleanBarcode(b?.barkod) : undefined;
+    const hasSifra = Object.prototype.hasOwnProperty.call(b || {}, "sifra");
+    const hasNaziv = Object.prototype.hasOwnProperty.call(b || {}, "naziv");
+    const hasJm = Object.prototype.hasOwnProperty.call(b || {}, "jm");
+    const hasCena = Object.prototype.hasOwnProperty.call(b || {}, "maloprodajna_cena");
+    const sifra = String(b?.sifra || "").trim();
+    const naziv = String(b?.naziv || "").trim();
+    const jm = String(b?.jm || "").trim().toUpperCase();
+    const cena = Number(b?.maloprodajna_cena || 0);
 
     const { data: current, error: currentError } = await admin
       .from("cm_articles")
-      .select("id,sifra,naziv,barkod,transportno_pakovanje")
+      .select("id,sifra,naziv,barkod,jm,maloprodajna_cena,transportno_pakovanje")
       .eq("id", articleId)
       .maybeSingle();
     if (currentError) throw currentError;
@@ -32,31 +40,25 @@ export async function PATCH(req: Request) {
     const patch: Record<string, any> = { updated_at: new Date().toISOString() };
 
     if (hasPackaging) patch.transportno_pakovanje = packaging;
+    if (hasNaziv) { if (!naziv) return NextResponse.json({ ok:false, message:"Naziv ne može biti prazan." }, {status:400}); patch.naziv = naziv; }
+    if (hasJm) { if (!jm) return NextResponse.json({ ok:false, message:"JM ne može biti prazna." }, {status:400}); patch.jm = jm; }
+    if (hasCena) { if (!Number.isFinite(cena) || cena < 0) return NextResponse.json({ ok:false, message:"Cena nije ispravna." }, {status:400}); patch.maloprodajna_cena = cena; }
+
+    if (hasSifra) {
+      if (!sifra) return NextResponse.json({ ok:false, message:"Šifra ne može biti prazna." }, {status:400});
+      const { data: existingCode, error: codeErr } = await admin.from("cm_articles").select("id,sifra,naziv").eq("sifra", sifra).neq("id", articleId).maybeSingle();
+      if (codeErr) throw codeErr;
+      if (existingCode) return NextResponse.json({ ok:false, message:`Šifru ${sifra} već koristi ${existingCode.naziv}.` }, {status:400});
+      patch.sifra = sifra;
+    }
 
     if (hasBarcode) {
-      if (!barkod) {
-        // Barkod se ne briše ako je već zaključan; prazna vrednost znači "bez izmene".
-        if (!current.barkod && !hasPackaging) {
-          return NextResponse.json({ ok: false, message: "Unesi barkod." }, { status: 400 });
-        }
-      } else {
-        const old = cleanBarcode(current.barkod);
-        if (old && old !== barkod) {
-          return NextResponse.json({ ok: false, message: `Barkod je već sačuvan za ${current.sifra} — ${current.naziv} i više se ne menja.` }, { status: 409 });
-        }
-        if (!old) {
-          const { data: existing, error: checkError } = await admin
-            .from("cm_articles")
-            .select("id,sifra,naziv,barkod")
-            .eq("barkod", barkod)
-            .neq("id", articleId)
-            .maybeSingle();
-          if (checkError) throw checkError;
-          if (existing) {
-            return NextResponse.json({ ok: false, message: `Barkod ${barkod} već koristi artikal ${existing.sifra} — ${existing.naziv}.` }, { status: 400 });
-          }
-          patch.barkod = barkod;
-        }
+      if (!barkod) patch.barkod = null;
+      else {
+        const { data: existing, error: checkError } = await admin.from("cm_articles").select("id,sifra,naziv,barkod").eq("barkod", barkod).neq("id", articleId).maybeSingle();
+        if (checkError) throw checkError;
+        if (existing) return NextResponse.json({ ok:false, message:`Barkod ${barkod} već koristi artikal ${existing.sifra} — ${existing.naziv}.` }, {status:400});
+        patch.barkod = barkod;
       }
     }
 
@@ -66,7 +68,7 @@ export async function PATCH(req: Request) {
 
     const { error } = await admin.from("cm_articles").update(patch).eq("id", articleId);
     if (error) throw error;
-    return NextResponse.json({ ok: true, transportno_pakovanje: packaging ?? current.transportno_pakovanje ?? null, locked: !!current.barkod || !!patch.barkod });
+    return NextResponse.json({ ok: true, transportno_pakovanje: packaging ?? current.transportno_pakovanje ?? null });
   } catch (e: any) {
     return NextResponse.json({ ok: false, message: String(e?.message || "Greška.") }, { status: 400 });
   }

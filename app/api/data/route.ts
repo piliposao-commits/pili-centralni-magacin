@@ -42,7 +42,7 @@ export async function GET() {
 
     // Pre svakog prikaza poravnaj fizičko stanje sa knjigom kretanja.
     // Ovo automatski uključuje i STARA završena trebovanja.
-    const { inboundMap, outboundMap } = await reconcileCentralStock(admin, String(central.id));
+    const { initialMap, inboundMap, outboundMap, calculatedMap } = await reconcileCentralStock(admin, String(central.id));
 
     const [{ data: locations }, { data: stock }, { data: reqs }, { data: inbounds }, { data: articlePositions }, images] = await Promise.all([
       admin.from("cm_locations").select("id,code,name,type").eq("active", true).order("name"),
@@ -77,7 +77,8 @@ export async function GET() {
       const position = positionMap.get(articleId) || { image_zoom: 1, image_x: 0, image_y: 0, transportno_pakovanje: null };
       const inbound = Number(inboundMap.get(articleId) || 0);
       const outbound = Number(outboundMap.get(articleId) || 0);
-      const calculated = inbound - outbound;
+      const initial = Number(initialMap.get(articleId) || 0);
+      const calculated = Number(calculatedMap.get(articleId) || (initial + inbound - outbound));
       const row = {
         ...x,
         image_url: images.get(articleId) || null,
@@ -85,7 +86,7 @@ export async function GET() {
         image_x: position.image_x,
         image_y: position.image_y,
         transportno_pakovanje: position.transportno_pakovanje,
-        initial_qty: 0,
+        initial_qty: initial,
         inbound_qty: inbound,
         outbound_qty: outbound,
         calculated_qty: calculated,

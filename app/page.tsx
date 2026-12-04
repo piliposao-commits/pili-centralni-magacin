@@ -108,6 +108,17 @@ type ArticleHistory = {
   events: HistoryEvent[];
 };
 
+type InventorySession = {
+  id: string;
+  created_at: string;
+  counted_by: string;
+  lines: Array<{ article_id: string; sifra: string; naziv: string; jm: string; qty: number }>;
+};
+
+type ArticleEditDraft = {
+  sifra: string; naziv: string; barkod: string; jm: string; maloprodajna_cena: number; transportno_pakovanje: number;
+};
+
 const money = (n: any) =>
   Number(n || 0).toLocaleString("sr-RS", {
     minimumFractionDigits: 2,
@@ -319,6 +330,7 @@ function CalculationPageCard({
 export default function Page() {
   const [user, setUser] = useState<User | null>(null);
   const [login, setLogin] = useState({ username: "", password: "" });
+  const [loginBusy, setLoginBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [tab, setTab] = useState("menu");
   const [stock, setStock] = useState<Stock[]>([]);
@@ -369,6 +381,11 @@ const [scanFiles, setScanFiles] = useState<File[]>([]);
   const [historyFilter, setHistoryFilter] = useState("SVE");
   const [notificationPermission, setNotificationPermission] = useState("default");
   const [popisUnlocked, setPopisUnlocked] = useState(false);
+  const [inventorySessions, setInventorySessions] = useState<InventorySession[]>([]);
+  const [expandedInventoryId, setExpandedInventoryId] = useState<string | null>(null);
+  const [editArticle, setEditArticle] = useState<Stock | null>(null);
+  const [editDraft, setEditDraft] = useState<ArticleEditDraft>({ sifra: "", naziv: "", barkod: "", jm: "KOM", maloprodajna_cena: 0, transportno_pakovanje: 0 });
+  const [savingArticleEdit, setSavingArticleEdit] = useState(false);
   const [calculationUnlocked, setCalculationUnlocked] = useState(false);
   const alertAudioRef = useRef<HTMLAudioElement | null>(null);
   const imageMigrationRunningRef = useRef(false);
@@ -463,6 +480,14 @@ const [scanFiles, setScanFiles] = useState<File[]>([]);
     } catch {}
   }
 
+  async function loadInventoryHistory() {
+    try {
+      const r = await fetch("/api/inventory-count", { cache: "no-store" });
+      const j = await r.json();
+      if (r.ok && j?.ok) setInventorySessions(j.sessions || []);
+    } catch {}
+  }
+
   async function load() {
     const r = await fetch("/api/data");
     if (r.status === 401) {
@@ -479,6 +504,7 @@ const [scanFiles, setScanFiles] = useState<File[]>([]);
       setLocations(j.locations || []);
       setRequests(j.requests || []);
       setInboundDocs(j.inbounds || []);
+      if (j.user?.role === "ADMIN") void loadInventoryHistory();
       void migrateLocalImagesToServer(j.user, j.stock || []);
     }
   }
@@ -613,24 +639,38 @@ const [scanFiles, setScanFiles] = useState<File[]>([]);
   }
 
   async function doLogin() {
+    if (loginBusy) return;
     setMsg("");
-    void primeAutomaticAlerts();
-    const r = await fetch("/api/login", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(login),
-    });
-    const j = await r.json();
-    if (!j.ok) {
-      setMsg(j.message || "Pogrešan user ili lozinka.");
-      return;
+    setLoginBusy(true);
+    try {
+      const r = await fetch("/api/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(login),
+        cache: "no-store",
+      });
+      let j: any = null;
+      try {
+        j = await r.json();
+      } catch {
+        j = { ok: false, message: `Login server nije vratio JSON (HTTP ${r.status}).` };
+      }
+      if (!r.ok || !j?.ok) {
+        setMsg(j?.message || `Prijava nije uspela (HTTP ${r.status}).`);
+        return;
+      }
+      if (j.user?.role === "PRODAVNICA") {
+        window.location.href = "/trebovanje";
+        return;
+      }
+      setUser(j.user);
+      void primeAutomaticAlerts();
+      await load();
+    } catch (e: any) {
+      setMsg(e?.message || "Ne mogu da kontaktiram login server.");
+    } finally {
+      setLoginBusy(false);
     }
-    if (j.user?.role === "PRODAVNICA") {
-      window.location.href = "/trebovanje";
-      return;
-    }
-    setUser(j.user);
-    await load();
   }
 
   async function openAdminRequest(r: Req) {
@@ -899,6 +939,61 @@ async function saveImageAdjust() {
       sifra: String(x?.sifra || "").trim(),
       barkod: String(x?.barkod || "").trim() || null,
     });
+  }
+
+  function openArticleEdit(article: Stock) {
+    setEditArticle(article);
+    setEditDraft({
+      sifra: String(article.sifra || ""),
+      naziv: String(article.naziv || ""),
+      barkod: String(article.barkod || ""),
+      jm: String(article.jm || "KOM"),
+      maloprodajna_cena: Number(article.maloprodajna_cena || 0),
+      transportno_pakovanje: Number(article.transportno_pakovanje || 0),
+    });
+  }
+
+  async function saveArticleEdit() {
+    if (!editArticle || savingArticleEdit) return;
+    setSavingArticleEdit(true);
+    try {
+      const r = await fetch("/api/article", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          article_id: editArticle.article_id,
+          sifra: editDraft.sifra,
+          naziv: editDraft.naziv,
+          barkod: editDraft.barkod || null,
+          jm: editDraft.jm,
+          maloprodajna_cena: Number(editDraft.maloprodajna_cena || 0),
+          transportno_pakovanje: Number(editDraft.transportno_pakovanje || 0) > 0 ? Number(editDraft.transportno_pakovanje) : null,
+        }),
+      });
+      const j = await r.json();
+      if (!r.ok || !j?.ok) throw new Error(j?.message || "Greška pri čuvanju artikla.");
+
+      const file = pendingArticleImages[editArticle.article_id];
+      if (file) {
+        const fd = new FormData();
+        fd.append("article_id", editArticle.article_id);
+        fd.append("file", file);
+        const ir = await fetch("/api/article-image", { method: "POST", body: fd });
+        const ij = await ir.json();
+        if (!ir.ok || !ij?.ok) throw new Error(ij?.message || "Podaci su sačuvani, ali slika nije sačuvana.");
+        setPendingArticleImages((prev) => { const next = { ...prev }; delete next[editArticle.article_id]; return next; });
+      }
+
+      setEditArticle(null);
+      setMsg("✓ Artikal je izmenjen.");
+      await load();
+    } catch (e: any) {
+      const poruka = e?.message || "Greška pri čuvanju artikla.";
+      setMsg(`GREŠKA: ${poruka}`);
+      alert(poruka);
+    } finally {
+      setSavingArticleEdit(false);
+    }
   }
 
   async function saveArticleMeta(article_id: string, barkod: string | null) {
@@ -1370,8 +1465,9 @@ async function saveImageAdjust() {
     const j = await r.json();
     setSavingInventory(false);
     if (!j.ok) return setMsg(j.message || "Greška pri čuvanju popisa.");
-    setMsg(`Popis robe je završen. Ažurirano ${j.updated || 0} artikala.`);
+    setMsg(`Popis robe je završen. Ovo je novo početno stanje od ovog trenutka. Ažurirano ${j.updated || 0} artikala.`);
     await load();
+    await loadInventoryHistory();
   }
 
   if (!user)
@@ -1403,11 +1499,13 @@ async function saveImageAdjust() {
             />
           </div>
           <button
+            type="button"
             className="btn"
-            style={{ width: "100%", background: "#1c2f82", color: "white" }}
-            onClick={doLogin}
+            style={{ width: "100%", background: "#1c2f82", color: "white", opacity: loginBusy ? 0.75 : 1 }}
+            onClick={() => void doLogin()}
+            disabled={loginBusy}
           >
-            ULOGUJ SE
+            {loginBusy ? "ULAZIM..." : "ULOGUJ SE"}
           </button>
           {msg && <div className="error">{msg}</div>}
         </section>
@@ -2021,6 +2119,37 @@ async function saveImageAdjust() {
               <div className="row">
                 <button className="btn btnGhost grow" onClick={() => setEditingLine(null)}>Odustani</button>
                 <button className="btn grow" style={{ background: "#ef7d00", color: "white" }} onClick={saveEdit}>SAČUVAJ</button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {editArticle && (
+          <div style={{ position:"fixed", inset:0, background:"#0009", zIndex:10020, display:"grid", placeItems:"center", padding:16 }} onClick={() => setEditArticle(null)}>
+            <div style={{ width:"min(640px,96vw)", maxHeight:"92vh", overflow:"auto", background:"white", borderRadius:20, padding:18, boxShadow:"0 20px 70px #0006" }} onClick={(e)=>e.stopPropagation()}>
+              <h2 style={{margin:"0 0 4px",color:"#1c2f82"}}>EDIT ARTIKLA</h2>
+              <div className="muted" style={{marginBottom:14}}>Naziv, šifra, barkod, JM, cena, kutija i slika na jednom mestu.</div>
+              <div style={{ height:190, borderRadius:14, background:"#f7f9fc", overflow:"hidden", display:"grid", placeItems:"center", marginBottom:12 }}>
+                {(editArticle.image_url || images[articleImageKey(editArticle)]) ? <img src={editArticle.image_url || images[articleImageKey(editArticle)]} alt={editDraft.naziv} style={{width:"100%",height:"100%",objectFit:"contain",transform:`translate(${Number(editArticle.image_x||0)}%, ${Number(editArticle.image_y||0)}%) scale(${Number(editArticle.image_zoom||1)})`}}/> : <div style={{fontSize:50}}>📷</div>}
+              </div>
+              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+                <div><label style={{fontWeight:900,fontSize:12}}>ŠIFRA</label><input value={editDraft.sifra} onChange={e=>setEditDraft({...editDraft,sifra:e.target.value})} style={{width:"100%",minHeight:44,border:"1px solid #dfe5ee",borderRadius:10,padding:"0 10px"}}/></div>
+                <div><label style={{fontWeight:900,fontSize:12}}>JM</label><input value={editDraft.jm} onChange={e=>setEditDraft({...editDraft,jm:e.target.value})} style={{width:"100%",minHeight:44,border:"1px solid #dfe5ee",borderRadius:10,padding:"0 10px"}}/></div>
+                <div style={{gridColumn:"1 / -1"}}><label style={{fontWeight:900,fontSize:12}}>NAZIV</label><input value={editDraft.naziv} onChange={e=>setEditDraft({...editDraft,naziv:e.target.value})} style={{width:"100%",minHeight:44,border:"1px solid #dfe5ee",borderRadius:10,padding:"0 10px"}}/></div>
+                <div><label style={{fontWeight:900,fontSize:12}}>BARKOD</label><input value={editDraft.barkod} onChange={e=>setEditDraft({...editDraft,barkod:e.target.value})} style={{width:"100%",minHeight:44,border:"1px solid #dfe5ee",borderRadius:10,padding:"0 10px"}}/></div>
+                <div><label style={{fontWeight:900,fontSize:12}}>MALOPRODAJNA CENA</label><input type="number" min="0" step="0.01" value={editDraft.maloprodajna_cena} onChange={e=>setEditDraft({...editDraft,maloprodajna_cena:Number(e.target.value)})} style={{width:"100%",minHeight:44,border:"1px solid #dfe5ee",borderRadius:10,padding:"0 10px"}}/></div>
+                <div><label style={{fontWeight:900,fontSize:12}}>KOMADA U KUTIJI</label><input type="number" min="0" step="1" value={editDraft.transportno_pakovanje || ""} onChange={e=>setEditDraft({...editDraft,transportno_pakovanje:Number(e.target.value)})} style={{width:"100%",minHeight:44,border:"1px solid #dfe5ee",borderRadius:10,padding:"0 10px"}}/></div>
+                <div style={{display:"grid",alignContent:"end"}}>
+                  <label className="btn" style={{minHeight:44,background:"#ef7d00",color:"white",display:"grid",placeItems:"center",cursor:"pointer",fontWeight:1000}}>
+                    {pendingArticleImages[editArticle.article_id] ? "✓ NOVA SLIKA IZABRANA" : "PROMENI SLIKU"}
+                    <input type="file" accept="image/*" capture="environment" style={{display:"none"}} onChange={(e)=>{const f=e.target.files?.[0]; if(!f)return; setPendingArticleImages(prev=>({...prev,[editArticle.article_id]:f})); setArticleImage(articleImageKey(editArticle),f); e.currentTarget.value="";}}/>
+                  </label>
+                </div>
+              </div>
+              {(editArticle.image_url || images[articleImageKey(editArticle)]) && <button type="button" className="btn btnGhost" onClick={()=>{ setEditArticle(null); openImageAdjust(editArticle); }} style={{width:"100%",marginTop:10}}>PODESI ZOOM I POZICIJU SLIKE</button>}
+              <div className="row" style={{marginTop:14}}>
+                <button type="button" className="btn btnGhost" onClick={()=>setEditArticle(null)}>OTKAŽI</button>
+                <button type="button" className="btn" disabled={savingArticleEdit} onClick={saveArticleEdit} style={{background:"#1c2f82",color:"white",flex:1}}>{savingArticleEdit ? "ČUVAM..." : "SAČUVAJ EDIT"}</button>
               </div>
             </div>
           </div>
@@ -2977,16 +3106,17 @@ async function saveImageAdjust() {
 
         {user.role === "ADMIN" && tab === "pocetno" && (
           <section className="banner">
-            <h2 style={{ fontSize: 28, color: "#1c2f82" }}>📦 STANJE OD NULE</h2>
+            <h2 style={{ fontSize: 28, color: "#1c2f82" }}>📦 KONTROLA STANJA</h2>
             <p className="muted">
-              Početno stanje svih artikala je 0. Stanje se računa automatski: <b>ULAZ ROBE − SVA UNEŠENA TREBOVANJA = TRENUTNO STANJE</b>.
+              Poslednji završeni popis je početna tačka. Stanje se računa: <b>POSLEDNJI POPIS + ULAZI POSLE POPISA − PROKNJIŽENI IZLAZI POSLE POPISA = TRENUTNO STANJE</b>. Ako artikal još nema popis, računa se od prvog ulaza.
               Trebovanje iz prodavnice ne menja stanje. Količina se skida tek kada magacioner potvrdi da je roba spakovana.
             </p>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(250px,1fr))", gap: 14, marginTop: 16 }}>
               {stock.map((s) => {
+                const pocetno = Number(s.initial_qty || 0);
                 const ulaz = Number(s.inbound_qty || 0);
                 const izlaz = Number(s.outbound_qty || 0);
-                const racunato = Number(s.calculated_qty ?? (ulaz - izlaz));
+                const racunato = Number(s.calculated_qty ?? (pocetno + ulaz - izlaz));
                 return (
                   <div key={s.article_id} style={{ border: "1px solid #dfe5ee", borderRadius: 18, padding: 14, background: "white" }}>
                     <div style={{ fontWeight: 1000, color: "#1c2f82", fontSize: 18, minHeight: 44 }}>{s.naziv}</div>
@@ -3012,7 +3142,7 @@ async function saveImageAdjust() {
                     </div>
 
                     <div style={{ marginTop: 10, padding: "9px 10px", borderRadius: 10, background: "#f8fafc", fontSize: 12, fontWeight: 900, color: "#475569", textAlign: "center" }}>
-                      0 + {qtyLabel(ulaz)} − {qtyLabel(izlaz)} = {qtyLabel(racunato)} {s.jm}
+                      POPIS {qtyLabel(pocetno)} + ULAZ {qtyLabel(ulaz)} − IZLAZ {qtyLabel(izlaz)} = {qtyLabel(racunato)} {s.jm}
                     </div>
                   </div>
                 );
@@ -3035,6 +3165,11 @@ async function saveImageAdjust() {
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(240px,1fr))", gap: 14, marginTop: 16 }}>
                   {stock.map((s) => (
                     <div key={s.article_id} style={{ border: "1px solid #dfe5ee", borderRadius: 18, padding: 14, background: "white" }}>
+                      <div style={{ height: 132, borderRadius: 14, background: "#f7f9fc", overflow: "hidden", display: "grid", placeItems: "center", marginBottom: 10 }}>
+                        {(s.image_url || images[articleImageKey(s)]) ? (
+                          <img src={s.image_url || images[articleImageKey(s)]} alt={s.naziv} style={{ width:"100%", height:"100%", objectFit:"contain", transform:`translate(${Number(s.image_x||0)}%, ${Number(s.image_y||0)}%) scale(${Number(s.image_zoom||1)})`, transformOrigin:"center center" }} />
+                        ) : <div style={{fontSize:42}}>📦</div>}
+                      </div>
                       <div style={{ fontWeight: 1000, color: "#1c2f82", fontSize: 18, minHeight: 44 }}>{s.naziv}</div>
                       <div style={{ fontSize: 12, color: "#6b7280", marginTop: 4 }}>Šifra {s.sifra} · {s.barkod || "bez barkoda"}</div>
                       <div style={{ marginTop: 10, fontSize: 13, fontWeight: 900 }}>SISTEMSKO STANJE: {qtyLabel(Number(s.stanje))} {s.jm}</div>
@@ -3061,6 +3196,28 @@ async function saveImageAdjust() {
                 >
                   {savingInventory ? "ČUVAM POPIS..." : "ZAVRŠI POPIS ROBE"}
                 </button>
+
+                <div style={{ marginTop: 24, borderTop: "2px solid #e5e7eb", paddingTop: 18 }}>
+                  <h3 style={{ margin: 0, color: "#1c2f82" }}>PRETHODNI POPISI</h3>
+                  <div className="muted" style={{ marginTop: 4 }}>Svaki završeni popis ostaje sačuvan. Poslednji završeni popis je početna tačka za dalje stanje.</div>
+                  {inventorySessions.length === 0 ? (
+                    <div style={{ marginTop: 12, padding: 14, background: "#f8fafc", borderRadius: 12, fontWeight: 800, color: "#64748b" }}>Još nema sačuvanih popisa.</div>
+                  ) : inventorySessions.map((inv) => (
+                    <div key={inv.id} style={{ marginTop: 10, border: "1px solid #dfe5ee", borderRadius: 12, overflow: "hidden" }}>
+                      <button type="button" onClick={() => setExpandedInventoryId(expandedInventoryId === inv.id ? null : inv.id)} style={{ width:"100%", border:0, background:"#f8fafc", padding:"12px 14px", display:"flex", justifyContent:"space-between", gap:12, cursor:"pointer", textAlign:"left" }}>
+                        <span><b>{new Date(inv.created_at).toLocaleString("sr-RS")}</b><div style={{fontSize:12,color:"#64748b",marginTop:2}}>{inv.counted_by} · {inv.lines.length} stavki</div></span>
+                        <b>{expandedInventoryId === inv.id ? "▲" : "▼"}</b>
+                      </button>
+                      {expandedInventoryId === inv.id && (
+                        <div style={{ padding: 12, maxHeight: 360, overflow: "auto" }}>
+                          <table className="table"><thead><tr><th>Šifra</th><th>Naziv</th><th className="right">Popisano</th></tr></thead><tbody>
+                            {inv.lines.map((l) => <tr key={l.article_id}><td>{l.sifra}</td><td><b>{l.naziv}</b></td><td className="right"><b>{qtyLabel(Number(l.qty))} {l.jm}</b></td></tr>)}
+                          </tbody></table>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </>
             )}
           </section>
@@ -3072,7 +3229,7 @@ async function saveImageAdjust() {
             <div className="tableWrap">
               <table className="table">
                 <thead>
-                  <tr><th>Slika</th><th>Šifra</th><th>Naziv</th><th>Istorija</th><th>Barkod</th><th className="right">Stanje</th><th className="right">Malopr. cena</th><th className="right">Vrednost</th><th>Brisanje</th></tr>
+                  <tr><th>Slika</th><th>Šifra</th><th>Naziv</th><th>EDIT / Istorija</th><th>Barkod</th><th className="right">Stanje</th><th className="right">Malopr. cena</th><th className="right">Vrednost</th><th>Brisanje</th></tr>
                 </thead>
                 <tbody>
                   {stock.map((s) => (
@@ -3177,6 +3334,13 @@ async function saveImageAdjust() {
                         </button>
                       </td>
                       <td style={{ minWidth: 170 }}>
+                        <button
+                          type="button"
+                          onClick={() => openArticleEdit(s)}
+                          style={{ width:"100%", minHeight:44, border:0, borderRadius:10, background:"#ef7d00", color:"#fff", fontWeight:1000, fontSize:13, cursor:"pointer", padding:"8px 10px", marginBottom:7 }}
+                        >
+                          ✏️ EDIT
+                        </button>
                         <button
                           type="button"
                           onClick={() => openArticleHistory(s)}

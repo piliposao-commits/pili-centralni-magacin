@@ -84,52 +84,18 @@ export async function POST(req: Request) {
     const username = String(body?.username || "").trim().toLowerCase();
     const password = String(body?.password || "");
 
-    // ADMIN login: validate fixed credentials first, then reuse the existing admin row
-    // without rewriting its password hash. This prevents accidental password corruption.
+    // ADMIN login is intentionally independent from Supabase.
+    // This keeps emergency/admin access working even if cm_users/RPC has a problem.
     if (username === "admin") {
       if (password !== "1111") {
         return NextResponse.json({ ok: false, message: "Pogrešan user ili lozinka." }, { status: 401 });
       }
-
-      const { data: rows, error: adminErr } = await admin
-        .from("cm_users")
-        .select("id,username,full_name,role,active,location_code")
-        .eq("username", "admin")
-        .limit(1);
-
-      if (adminErr) throw adminErr;
-      const dbUser = rows?.[0];
-      if (!dbUser) {
-        return NextResponse.json(
-          { ok: false, message: "Admin nalog ne postoji u bazi. Pokreni RESET-ADMIN-LOGIN.sql jednom u Supabase-u." },
-          { status: 500 }
-        );
-      }
-
-      // Do not touch password_hash here. Only make sure the account is active/admin.
-      if (dbUser.role !== "ADMIN" || dbUser.active !== true) {
-        const { data: fixed, error: fixErr } = await admin
-          .from("cm_users")
-          .update({ role: "ADMIN", active: true })
-          .eq("id", dbUser.id)
-          .select("id,username,full_name,role,active,location_code")
-          .single();
-        if (fixErr) throw fixErr;
-        return sessionResponse({
-          id: fixed.id,
-          username: "admin",
-          full_name: fixed.full_name || "Administrator",
-          role: "ADMIN",
-          location_code: fixed.location_code || null,
-        });
-      }
-
       return sessionResponse({
-        id: dbUser.id,
+        id: "admin-fixed",
         username: "admin",
-        full_name: dbUser.full_name || "Administrator",
+        full_name: "Administrator",
         role: "ADMIN",
-        location_code: dbUser.location_code || null,
+        location_code: null,
       });
     }
 
