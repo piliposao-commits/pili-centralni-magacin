@@ -338,6 +338,7 @@ export default function Page() {
   const [requests, setRequests] = useState<Req[]>([]);
   const [inboundDocs, setInboundDocs] = useState<InboundDoc[]>([]);
   const [openInboundId, setOpenInboundId] = useState<string | null>(null);
+  const [editingInboundHeader, setEditingInboundHeader] = useState({ supplier: "", document_no: "", date: "" });
   const [editingInboundId, setEditingInboundId] = useState<string | null>(null);
   const [editingInboundLines, setEditingInboundLines] = useState<InboundLine[]>([]);
   const [savingInboundCorrection, setSavingInboundCorrection] = useState(false);
@@ -345,6 +346,7 @@ export default function Page() {
   const [deletingArticleId, setDeletingArticleId] = useState<string | null>(null);
   const [dest, setDest] = useState("");
   const [search, setSearch] = useState("");
+  const [stockSearch, setStockSearch] = useState("");
   const [lines, setLines] = useState<TransferLine[]>([]);
   const [requestId, setRequestId] = useState<string | null>(null);
   const [selectedArticle, setSelectedArticle] = useState<Stock | null>(null);
@@ -822,6 +824,15 @@ async function saveImageAdjust() {
     );
   }, [stock, search]);
 
+  const filteredStock = useMemo(() => {
+    const normalize = (value: unknown) => String(value ?? "").toLocaleLowerCase("sr-Latn").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "dj");
+    const terms = normalize(stockSearch).trim().split(/\s+/).filter(Boolean);
+    return stock.filter((item) => {
+      const haystack = normalize(`${item.naziv} ${item.sifra} ${item.barkod || ""}`);
+      return terms.every((term) => haystack.includes(term));
+    });
+  }, [stock, stockSearch]);
+
   function openArticle(s: Stock) {
     setSelectedArticle(s);
     const existing = lines.find((x) => x.article_id === s.article_id);
@@ -1252,6 +1263,7 @@ async function saveImageAdjust() {
       setMsg("Pogrešna šifra. Kalkulacija ostaje zaključana.");
       return;
     }
+    setEditingInboundHeader({ supplier: doc.supplier || "", document_no: doc.document_no || "", date: new Date(doc.created_at).toLocaleDateString("sv-SE", { timeZone: "Europe/Belgrade" }) });
     setEditingInboundId(doc.id);
     setEditingInboundLines((doc.lines || []).map((x) => ({ ...x, qty: Number(x.qty || 0), price: Number(x.price || 0) })));
     setMsg("✓ Kalkulacija je otključana. Ispravi količinu ili cenu i sačuvaj.");
@@ -1276,6 +1288,7 @@ async function saveImageAdjust() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           document_id: documentId,
+          ...editingInboundHeader,
           lines: editingInboundLines.map((x) => ({ id: x.id, sifra: String(x.sifra || "").trim(), qty: Number(x.qty), price: Number(x.price) })),
         }),
       });
@@ -2751,6 +2764,13 @@ async function saveImageAdjust() {
                                 {deletingInboundId === doc.id ? "BRIŠEM..." : "🗑 OBRIŠI CELU KALKULACIJU"}
                               </button>
                             </div>
+                            {editingInboundId === doc.id && (
+                              <div style={{ display: "grid", gap: 8, marginBottom: 12 }}>
+                                <label>Dobavljač<input className="search" value={editingInboundHeader.supplier} onChange={(e) => setEditingInboundHeader(h => ({ ...h, supplier: e.target.value }))} /></label>
+                                <label>Broj dokumenta<input className="search" value={editingInboundHeader.document_no} onChange={(e) => setEditingInboundHeader(h => ({ ...h, document_no: e.target.value }))} /></label>
+                                <label>Datum kalkulacije<input className="search" type="date" value={editingInboundHeader.date} onChange={(e) => setEditingInboundHeader(h => ({ ...h, date: e.target.value }))} /></label>
+                              </div>
+                            )}
                             <div style={{ overflowX: "auto", border: "1px solid #e5e7eb", borderRadius: 12, background: "white" }}>
                               <table className="table" style={{ minWidth: 720 }}>
                                 <thead>
@@ -3226,13 +3246,19 @@ async function saveImageAdjust() {
         {user.role === "ADMIN" && tab === "stanje" && (
           <section className="banner">
             <h2>Stanje centralnog magacina</h2>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", margin: "12px 0", flexWrap: "wrap" }}>
+              <input type="search" aria-label="Pretraži artikle" placeholder="🔍 SEARCH — naziv, šifra ili barkod" value={stockSearch} onChange={(e) => setStockSearch(e.target.value)} style={{ flex: "1 1 220px", minWidth: 0, minHeight: 48, padding: "10px 14px", border: "2px solid #1c2f82", borderRadius: 12, fontSize: 16 }} />
+              {stockSearch && <button type="button" className="btn btnGhost" onClick={() => setStockSearch("")}>✕ Očisti</button>}
+              <span style={{ fontSize: 13, color: "#64748b" }}>{filteredStock.length} / {stock.length} artikala</span>
+            </div>
             <div className="tableWrap">
               <table className="table">
                 <thead>
                   <tr><th>Slika</th><th>Šifra</th><th>Naziv</th><th>EDIT / Istorija</th><th>Barkod</th><th className="right">Stanje</th><th className="right">Malopr. cena</th><th className="right">Vrednost</th><th>Brisanje</th></tr>
                 </thead>
                 <tbody>
-                  {stock.map((s) => (
+                  {filteredStock.length === 0 && <tr><td colSpan={9} style={{textAlign:"center",padding:20}}>Nema pronađenih artikala.</td></tr>}
+                  {filteredStock.map((s) => (
                     <tr key={s.article_id}>
                       <td style={{ minWidth: 145 }}>
                         <div style={{ display: "grid", gap: 6, justifyItems: "center" }}>

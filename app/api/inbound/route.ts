@@ -117,7 +117,7 @@ export async function PATCH(req: Request) {
 
     const { data: doc, error: docError } = await admin
       .from("cm_documents")
-      .select("id,type,status,destination_location_id")
+      .select("id,type,status,destination_location_id,created_at,supplier,document_no")
       .eq("id", documentId)
       .maybeSingle();
     if (docError) throw docError;
@@ -131,6 +131,33 @@ export async function PATCH(req: Request) {
       .eq("document_id", documentId);
     if (linesError) throw linesError;
     const byId = new Map((existingLines || []).map((x: any) => [String(x.id), x]));
+
+    const header: Record<string, string | null> = {};
+    for (const key of ["supplier", "document_no"] as const) {
+      if (typeof b[key] === "string") header[key] = b[key].trim() || null;
+    }
+    const originalDate = new Date(doc.created_at).toLocaleDateString("sv-SE", { timeZone: "Europe/Belgrade" });
+    if (typeof b.date === "string" && b.date !== originalDate) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(b.date) || !Number.isFinite(Date.parse(b.date)) || new Date(b.date).toISOString().slice(0,10) !== b.date) throw new Error("Neispravan datum kalkulacije.");
+      // Do not move a document across inventory baselines without a separate review.
+      const { count, error } = await admin.from("cm_inventory_history").select("id", { count: "exact", head: true }).in("article_id", (existingLines || []).map(x => x.article_id));
+      if (error) throw error;
+      if (count) throw new Error("Datum nije moguće menjati za artikle sa istorijom popisa bez posebne provere.");
+      header.created_at = `${b.date}T12:00:00Z`;
+    }
+    const unchanged = rawLines.length === byId.size && new Set(rawLines.map((x: any) => String(x.id))).size === byId.size && rawLines.every((x: any) => {
+      const old: any = byId.get(String(x.id));
+      return old && String(x.sifra).trim() === String(old.sifra).trim() && Number(x.qty) === Number(old.qty) && Number(x.price) === Number(old.price);
+    });
+    async function saveHeader() {
+      if (!Object.keys(header).length) return;
+      const { error } = await admin.from("cm_documents").update({ ...header, updated_at: new Date().toISOString() }).eq("id", documentId);
+      if (error) throw error;
+    }
+    if (unchanged) {
+      await saveHeader();
+      return NextResponse.json({ ok: true });
+    }
 
     for (const raw of rawLines) {
       const id = String(raw?.id || "").trim();
@@ -221,6 +248,7 @@ export async function PATCH(req: Request) {
     }
 
     await reconcileCentralStock(admin, String(central.id));
+    await saveHeader();
     return NextResponse.json({ ok: true });
   } catch (e: any) {
     return NextResponse.json({ ok: false, message: String(e?.message || "Greška pri ispravci kalkulacije.") }, { status: 400 });
